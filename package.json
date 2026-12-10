@@ -1,11 +1,12 @@
 {
-  "name": "ntt553-nhom6-p2p",
+  "name": "nt533-p2p-share",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "description": "P2P file sharing giữa các trình duyệt bằng WebRTC DataChannel (NT533 - Nhóm 6)",
+  "main": "server/index.js",
   "scripts": {
     "start": "node server/index.js",
-    "dev": "nodemon server/index.js"
+    "dev": "nodemon server/index.js",
+    "test": "node --test"
   },
   "repository": {
     "type": "git",
@@ -24,6 +25,11 @@
     "socket.io": "^4.8.4"
   },
   "devDependencies": {
-    "nodemon": "^3.1.14"
+    "nodemon": "^3.1.14",
+    "qrcode-generator": "^2.0.4",
+    "socket.io-client": "^4.8.4"
+  },
+  "engines": {
+    "node": ">=18"
   }
 }

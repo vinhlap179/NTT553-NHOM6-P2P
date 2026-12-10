@@ -1,4 +1,4 @@
-const CACHE_NAME = "p2p-pwa-v1";
+const CACHE_NAME = "p2p-pwa-v2";
 
 const OFFLINE_ASSETS = [
   "/offline.html",

@@ -1,0 +1,18 @@
+# Chạy cả ứng dụng và coturn trên một VPS có IP công khai:
+#   cp .env.example .env   # điền PUBLIC_IP, TURN_SECRET
+#   docker compose up -d --build
+# Mở firewall: TCP 3000 (hoặc 80/443 qua reverse proxy), UDP/TCP 3478, UDP 49152-49252
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    ports: ["3000:3000"]
+
+  coturn:
+    image: coturn/coturn:latest
+    restart: unless-stopped
+    network_mode: host          # relay cần cổng UDP thật, không dùng NAT của Docker
+    volumes:
+      - ./coturn/turnserver.conf:/etc/coturn/turnserver.conf:ro
+    command: ["-c", "/etc/coturn/turnserver.conf"]

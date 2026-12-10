@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>P2P Share - Benchmark</title>
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<header>
+  <a class="brand" href="/">P2P Share</a>
+  <span><span id="pathBadge" class="badge" hidden></span> <span class="tag">Công cụ đo hiệu năng</span></span>
+</header>
+<main>
+  <!-- ========= MÁY GỬI (điều khiển) ========= -->
+  <section id="hostView">
+    <div class="intro">
+      <div class="eyebrow">BENCHMARK</div>
+      <h1>Đo hiệu năng truyền P2P</h1>
+      <p>Máy này là <b>người gửi</b> và điều khiển bài đo. Dữ liệu được sinh tại chỗ (không cần file thật), máy nhận mở link ở thiết bị / mạng khác và chỉ việc để trang mở.</p>
+    </div>
+
+    <div class="card">
+      <h2>1. Cấu hình bài đo</h2>
+      <div class="grid">
+        <div><span>Tên kịch bản (ghi vào bảng)</span>
+          <input id="cScenario" type="text" list="scenarios" value="LAN 1Gbps"></div>
+        <div><span>Dung lượng (MB)</span>
+          <input id="cSize" type="text" list="sizes" value="100"></div>
+        <div><span>Số lần lặp mỗi cấu hình</span>
+          <input id="cRepeat" type="text" value="3"></div>
+        <div><span>Giới hạn tốc độ gửi (MB/s, 0 = tắt)</span>
+          <input id="cRate" type="text" value="0"></div>
+      </div>
+      <datalist id="scenarios">
+        <option>LAN 1Gbps</option><option>Internet cùng ISP</option><option>Internet khác ISP</option>
+        <option>Bắt buộc qua TURN</option><option>Mạng yếu/chập chờn</option><option>File lớn 1GB</option>
+        <option>So sánh chunk</option><option>Đứt kết nối giữa chừng</option>
+      </datalist>
+      <datalist id="sizes"><option>10</option><option>100</option><option>500</option><option>1024</option></datalist>
+      <div class="row">
+        <label><input type="checkbox" id="c16" checked> chunk 16 KB</label>
+        <label><input type="checkbox" id="c32"> 32 KB</label>
+        <label><input type="checkbox" id="c64" checked> 64 KB</label>
+        <label><input type="checkbox" id="cHash" checked> SHA-256 hai đầu</label>
+        <label><input type="checkbox" id="cWarm" checked> Chạy 1 lượt khởi động (warm-up, không ghi vào bảng)</label>
+        <label><input type="checkbox" id="cRelay"> Ép TURN relay (<code>iceTransportPolicy: 'relay'</code>)</label>
+      </div>
+      <div class="row">
+        <button id="btnCreate">2. Tạo phiên &amp; link cho máy nhận</button>
+      </div>
+      <div id="linkBox" hidden>
+        <label class="lbl">Link cho máy nhận</label>
+        <div class="link-row"><input id="shareLink" type="text" readonly><button id="copyBtn">Sao chép</button></div>
+        <div id="qrCode" class="qr"></div>
+        <div id="hashRow" class="statline" hidden>SHA-256 nguồn: <b id="hashText">đang tính…</b></div>
+        <progress id="hashProgress" max="100" value="0" hidden></progress>
+      </div>
+      <div id="peerLine" class="banner" hidden></div>
+    </div>
+
+    <div class="card" id="runCard" hidden>
+      <h2>3. Chạy</h2>
+      <div class="row">
+        <button id="btnRun" disabled>▶ Chạy bài đo (ma trận chunk × số lần lặp)</button>
+        <button id="btnFault" class="danger" disabled>⚡ Chạy kịch bản đứt kết nối giữa chừng</button>
+        <button id="btnStop" class="secondary" disabled>Dừng</button>
+      </div>
+      <p class="note">Kịch bản đứt kết nối: đóng RTCPeerConnection khi đạt 30 % và 60 % rồi đo thời gian phục hồi + kiểm tra toàn vẹn.</p>
+      <progress id="runProgress" max="100" value="0"></progress>
+      <div id="runStat" class="statline"></div>
+    </div>
+
+    <div class="card">
+      <h2>Kết quả</h2>
+      <div class="row">
+        <button id="btnCsv" class="secondary">Tải CSV</button>
+        <button id="btnCopy" class="secondary">Sao chép (dán vào Excel)</button>
+        <button id="btnClear" class="secondary">Xoá bảng</button>
+      </div>
+      <div style="overflow-x:auto"><table class="res" id="resTable"></table></div>
+    </div>
+  </section>
+
+  <!-- ========= MÁY NHẬN ========= -->
+  <section id="guestView" class="card" hidden>
+    <div class="eyebrow">MÁY NHẬN – BENCHMARK</div>
+    <h1>Đang chờ bài đo…</h1>
+    <p>Giữ trang này mở. Dữ liệu được nhận tự động và <b>bỏ đi</b> (không lưu), nên không tốn RAM/đĩa.</p>
+    <div id="gBanner" class="banner" hidden></div>
+    <progress id="gProgress" max="100" value="0"></progress>
+    <div id="gStat" class="statline"></div>
+    <div id="gLog" class="detail" hidden></div>
+  </section>
+
+  <div class="status">Trạng thái: <b id="status">Chưa kết nối</b></div>
+</main>
+<script src="/socket.io/socket.io.js"></script>
+<script src="/vendor/qrcode.js"></script>
+<script type="module" src="/js/bench.js"></script>
+</body>
+</html>

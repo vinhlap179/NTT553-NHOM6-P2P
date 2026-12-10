@@ -1,606 +1,130 @@
-
 <!DOCTYPE html>
 <html lang="vi">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>P2P Share - Nhóm 6</title>
-
-  <style>
-    * { box-sizing: border-box; }
-    [hidden] { display: none !important; }
-
-    body {
-      margin: 0;
-      font-family: Arial, sans-serif;
-      color: #15233b;
-      background: #f5f8fd;
-    }
-
-    header {
-      padding: 22px 8%;
-      background: white;
-      border-bottom: 1px solid #e0e7f1;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-    }
-
-    .brand {
-      color: #2563eb;
-      font-size: 24px;
-      font-weight: bold;
-    }
-
-    .tag { color: #64748b; font-size: 13px; }
-
-    main {
-      max-width: 800px;
-      margin: 45px auto;
-      padding: 0 20px;
-    }
-
-    .intro {
-      text-align: center;
-      margin-bottom: 28px;
-    }
-
-    h1 {
-      font-size: 36px;
-      margin: 12px 0;
-    }
-
-    p { color: #64748b; line-height: 1.6; }
-
-    .eyebrow {
-      font-size: 12px;
-      font-weight: bold;
-      letter-spacing: 2px;
-      color: #2563eb;
-    }
-
-    .drop-zone {
-      cursor: pointer;
-      background: white;
-      border: 2px dashed #93b8ee;
-      border-radius: 20px;
-      text-align: center;
-      padding: 55px 18px;
-      transition: 0.2s;
-    }
-
-    .drop-zone:hover,
-    .drop-zone.over {
-      border-color: #2563eb;
-      background: #eff6ff;
-    }
-
-    .upload-icon {
-      display: inline-grid;
-      place-items: center;
-      width: 72px;
-      height: 72px;
-      border-radius: 18px;
-      background: #dbeafe;
-      color: #2563eb;
-      font-size: 42px;
-      margin-bottom: 15px;
-    }
-
-    .drop-zone strong {
-      display: block;
-      font-size: 21px;
-    }
-
-    .card {
-      margin-top: 24px;
-      background: white;
-      border: 1px solid #e1e8f2;
-      border-radius: 18px;
-      padding: 25px;
-      box-shadow: 0 12px 35px rgba(31,55,90,.05);
-    }
-
-    .file-row {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      padding: 12px 0;
-      overflow-wrap: anywhere;
-    }
-
-    .file-row small {
-      display: block;
-      color: #64748b;
-      padding-top: 5px;
-    }
-
-    label {
-      display: block;
-      font-weight: bold;
-      margin: 18px 0 8px;
-    }
-
-    .link-row {
-      display: flex;
-      gap: 8px;
-    }
-
-    input[type=text] {
-      min-width: 0;
-      flex: 1;
-      padding: 12px;
-      border-radius: 9px;
-      border: 1px solid #cbd5e1;
-    }
-
-    button {
-      border: 0;
-      border-radius: 9px;
-      padding: 12px 20px;
-      font-weight: bold;
-      background: #2563eb;
-      color: white;
-      cursor: pointer;
-    }
-
-    button:disabled {
-      opacity: .5;
-      cursor: not-allowed;
-    }
-
-    .qr {
-      margin: 20px 0 8px;
-      min-height: 185px;
-      display: grid;
-      place-items: center;
-    }
-
-    .qr img { max-width: 100%; }
-
-    .note { font-size: 13px; }
-
-    .status {
-      margin-top: 22px;
-      text-align: center;
-      color: #64748b;
-      font-size: 14px;
-    }
-
-    #status {
-      font-weight: bold;
-      color: #2563eb;
-    }
-
-    .detail {
-      background: #f3f7ff;
-      border-radius: 12px;
-      padding: 16px;
-      overflow-wrap: anywhere;
-    }
-
-    progress { width: 100%; height: 18px; }
-
-    @media (max-width: 550px) {
-      .tag { display: none; }
-      .link-row { flex-direction: column; }
-      main { margin: 30px auto; }
-      .card { padding: 18px; }
-      h1 { font-size: 28px; }
-    }
-  </style>
-<link rel="manifest" href="/manifest.webmanifest">
-<meta name="theme-color" content="#2563eb">
-<link rel="apple-touch-icon" href="/icons/icon-192.png">
+  <link rel="stylesheet" href="/css/style.css">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <meta name="theme-color" content="#2563eb">
+  <link rel="apple-touch-icon" href="/icons/icon-192.png">
 </head>
-
 <body>
-
   <header>
-    <div class="brand">P2P Share</div>
-    <span class="tag">Nhóm 6 | WebRTC File Sharing</span>
+    <a class="brand" href="/">P2P Share</a>
+    <span>
+      <span id="pathBadge" class="badge" hidden></span>
+      <span class="tag">Nhóm 6 | WebRTC File Sharing | <a href="/bench.html">Benchmark</a></span>
+    </span>
   </header>
 
   <main>
-
-    <!-- GIAO DIỆN NGƯỜI GỬI -->
+    <!-- ============ NGƯỜI GỬI ============ -->
     <section id="senderView">
-
       <div class="intro">
-        <div class="eyebrow">CHIA SẺ TRỰC TIẾP</div>
+        <div class="eyebrow">CHIA SẺ TRỰC TIẾP – KHÔNG QUA MÁY CHỦ</div>
         <h1>Gửi file nhanh chóng, dễ dàng</h1>
-        <p>
-          Chọn file và chia sẻ đường link hoặc mã QR
-          cho người nhận.
-        </p>
+        <p>Thả file vào ô bên dưới để nhận link và mã QR. File đi thẳng từ trình duyệt của bạn sang trình duyệt người nhận.</p>
       </div>
 
-      <div id="dropZone" class="drop-zone"
-           role="button" tabindex="0">
-
+      <div id="dropZone" class="drop-zone" role="button" tabindex="0">
         <div class="upload-icon">↑</div>
-
         <strong>Kéo thả file vào đây</strong>
         <p>Hoặc nhấp để chọn file từ máy tính</p>
-
       </div>
-
       <input type="file" id="fileInput" hidden>
 
+      <details class="opts" id="advOpts">
+        <summary>Tuỳ chọn nâng cao (dành cho thử nghiệm)</summary>
+        <label>Kích thước chunk:
+          <select id="optChunk">
+            <option value="16384">16 KB</option>
+            <option value="32768">32 KB</option>
+            <option value="65536" selected>64 KB</option>
+          </select>
+        </label>
+        <label><input type="checkbox" id="optHash" checked> Kiểm tra toàn vẹn bằng SHA-256 (hai đầu)</label>
+        <label><input type="checkbox" id="optRelay"> Ép đi qua TURN relay (iceTransportPolicy = relay)</label>
+      </details>
+
       <div id="sharePanel" class="card" hidden>
-
         <h2>File của bạn</h2>
-
         <div class="file-row">
           <span style="font-size:32px">📄</span>
-          <div>
-            <strong id="fileName"></strong>
-            <small id="fileSize"></small>
-          </div>
+          <div><strong id="fileName"></strong><small id="fileSize"></small></div>
         </div>
+        <div id="hashRow" class="statline" hidden>
+          <span>SHA-256: <b id="hashText">đang tính…</b></span>
+        </div>
+        <progress id="hashProgress" max="100" value="0" hidden></progress>
 
-        <label for="shareLink">Liên kết chia sẻ</label>
-
+        <label class="lbl" for="shareLink">Liên kết chia sẻ</label>
         <div class="link-row">
-          <input id="shareLink" type="text"
-                 readonly value="Đang tạo link...">
-
-          <button id="copyBtn" disabled>
-            Sao chép
-          </button>
+          <input id="shareLink" type="text" readonly value="Đang tạo link...">
+          <button id="copyBtn" disabled>Sao chép</button>
         </div>
-
         <div id="qrCode" class="qr"></div>
+        <p class="note">Giữ trang này mở trong lúc người nhận kết nối và tải file. Có thể chia sẻ link cho nhiều người nhận cùng lúc.</p>
 
-        <p class="note">
-          Giữ trang này mở trong lúc người nhận kết nối
-          và tải file.
-        </p>
-
+        <h2 style="margin-top:18px">Người nhận</h2>
+        <div id="peers" class="peers"><p class="note">Chưa có ai kết nối…</p></div>
       </div>
     </section>
 
-    <!-- GIAO DIỆN NGƯỜI NHẬN -->
+    <!-- ============ NGƯỜI NHẬN ============ -->
     <section id="receiverView" class="card" hidden>
-
       <div class="eyebrow">TRANG NGƯỜI NHẬN</div>
-
       <h1>Nhận file từ người gửi</h1>
-
-      <p>
-        Mã phiên:
-        <code id="receiverRoom"></code>
-      </p>
+      <p>Mã phiên: <code id="receiverRoom"></code></p>
 
       <div class="detail">
-        <p>
-          <b>Tên file:</b>
-          <span id="incomingName">Đang chờ...</span>
-        </p>
-
-        <p>
-          <b>Dung lượng:</b>
-          <span id="incomingSize">—</span>
-        </p>
+        <p><b>Tên file:</b> <span id="incomingName">Đang chờ…</span></p>
+        <p><b>Dung lượng:</b> <span id="incomingSize">—</span></p>
+        <p><b>SHA-256 (từ người gửi):</b> <code id="incomingHash">—</code></p>
       </div>
 
-      <p id="receiveNote">
-        Đang chờ kết nối với người gửi...
-      </p>
+      <div id="recvBanner" class="banner" hidden></div>
+      <p id="receiveNote">Đang kết nối với người gửi…</p>
 
-      <progress id="receiveProgress"
-                max="100" value="0" hidden>
-      </progress>
+      <progress id="receiveProgress" max="100" value="0" hidden></progress>
+      <div id="recvStat" class="statline" hidden></div>
 
-      <p>
-        <button id="downloadBtn" disabled>
-          Tải file xuống
-        </button>
+      <p class="row">
+        <button id="downloadBtn" disabled>Tải file xuống (P2P)</button>
+        <button id="saveBtn" class="secondary" hidden>Lưu file</button>
       </p>
+      <p id="memWarn" class="note" hidden>Trình duyệt này không ghi trực tiếp ra đĩa được nên file được giữ trong RAM. Với file lớn (&gt; 1 GB) hãy dùng Chrome/Edge trên máy tính.</p>
 
-      <p class="note">
-        Chức năng tải file sẽ hoạt động khi module
-        truyền dữ liệu của nhóm được tích hợp.
-      </p>
+      <div id="recvResult" class="detail" hidden></div>
     </section>
 
     <div class="status">
-      Trạng thái kết nối:
-      <span id="status">Chưa kết nối</span>
+      Trạng thái kết nối: <b id="status">Chưa kết nối</b>
     </div>
 
-    <!-- GIỮ ID CŨ ĐỂ CLIENT.JS KHÔNG BỊ LỖI -->
-    <div hidden>
-      <button id="btnCreateRoom">Tạo phòng</button>
-      <strong id="myRoomId"></strong>
-      <input id="inputRoomId" type="text">
-      <button id="btnJoinRoom">Vào phòng</button>
-      <button id="btnSendMsg" disabled>Hello World</button>
-      <strong id="msgReceived"></strong>
-    </div>
-
+    <!-- ============ CHI TIẾT KỸ THUẬT ============ -->
+    <details class="card" id="tech">
+      <summary>Chi tiết kỹ thuật &amp; công cụ kiểm thử</summary>
+      <div class="grid">
+        <div><span>Đường truyền</span><b id="sPath">—</b></div>
+        <div><span>Candidate (local → remote)</span><b id="sCand">—</b></div>
+        <div><span>Giao thức</span><b id="sProto">—</b></div>
+        <div><span>RTT</span><b id="sRtt">—</b></div>
+        <div><span>Tốc độ vào / ra (getStats)</span><b id="sRate">—</b></div>
+        <div><span>Bộ đệm gửi (bufferedAmount)</span><b id="sBuf">—</b></div>
+        <div><span>Số lần tạm dừng (bộ đệm / cửa sổ ACK)</span><b id="sPause">—</b></div>
+        <div><span>Số lần nối lại / tiếp tục</span><b id="sResume">—</b></div>
+      </div>
+      <div class="row">
+        <button id="btnDrop" class="danger" disabled>Giả lập đứt kết nối P2P</button>
+        <span class="note">Đóng RTCPeerConnection giữa chừng để kiểm tra khả năng nối lại &amp; tiếp tục. Để thử đứt mạng thật: tắt Wi-Fi vài giây.</span>
+      </div>
+    </details>
   </main>
 
-  <!-- SOCKET.IO VÀ WEBRTC CỦA NHÓM -->
   <script src="/socket.io/socket.io.js"></script>
-  <script src="/client.js"></script>
-
-  <!-- THƯ VIỆN TẠO QR -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
-
-  <script>
-    (() => {
-
-      const $ = id => document.getElementById(id);
-
-      const match = location.hash.match(
-        /^#file-([a-zA-Z0-9_-]{1,128})$/
-      );
-
-      const roomFromLink = match ? match[1] : null;
-
-      let selectedFile = null;
-      let sessionStarted = false;
-      let receivedFile = null;
-
-      // ĐỊNH DẠNG DUNG LƯỢNG FILE
-      function formatBytes(n) {
-        if (!Number.isFinite(n) || n < 0) return "—";
-        if (n < 1024) return n + " B";
-
-        const units = ["KB", "MB", "GB", "TB"];
-
-        const rank = Math.min(
-          Math.floor(Math.log(n) / Math.log(1024)), 4
-        );
-
-        return (n / 1024 ** rank).toFixed(2)
-          + " " + units[rank - 1];
-      }
-
-      // NGƯỜI GỬI CHỌN FILE
-      function selectFile(file) {
-        if (!file || sessionStarted) return;
-
-        selectedFile = file;
-        sessionStarted = true;
-
-        $("fileName").textContent = file.name;
-        $("fileSize").textContent =
-          formatBytes(file.size);
-
-        $("sharePanel").hidden = false;
-
-        $("dropZone").style.opacity = ".6";
-        $("dropZone").style.pointerEvents = "none";
-
-        // TỰ ĐỘNG TẠO PHIÊN TRÊN SERVER
-        $("btnCreateRoom").click();
-      }
-
-      // KIỂM TRA LINK NGƯỜI NHẬN
-      if (roomFromLink) {
-
-        $("senderView").hidden = true;
-        $("receiverView").hidden = false;
-
-        $("receiverRoom").textContent = roomFromLink;
-
-        const join = () => {
-          $("inputRoomId").value = roomFromLink;
-          $("btnJoinRoom").click();
-        };
-
-        if (socket.connected) {
-          join();
-        } else {
-          socket.once("connect", join);
-        }
-
-      } else {
-
-        const zone = $("dropZone");
-
-        // NHẤN ĐỂ CHỌN FILE
-        zone.addEventListener("click", () => {
-          $("fileInput").click();
-        });
-
-        zone.addEventListener("keydown", e => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            $("fileInput").click();
-          }
-        });
-
-        $("fileInput").addEventListener("change", e => {
-          selectFile(e.target.files[0]);
-        });
-
-        // KÉO FILE
-        zone.addEventListener("dragover", e => {
-          e.preventDefault();
-          zone.classList.add("over");
-        });
-
-        zone.addEventListener("dragleave", () => {
-          zone.classList.remove("over");
-        });
-
-        // THẢ FILE
-        zone.addEventListener("drop", e => {
-          e.preventDefault();
-          zone.classList.remove("over");
-
-          const file = e.dataTransfer.files[0];
-          selectFile(file);
-        });
-
-      }
-
-      // SERVER TRẢ VỀ MÃ PHÒNG
-      socket.on("room-created", roomId => {
-
-        if (!selectedFile) return;
-
-        const link =
-          location.origin +
-          location.pathname +
-          "#file-" +
-          roomId;
-
-        $("shareLink").value = link;
-        $("copyBtn").disabled = false;
-
-        // TẠO QR CODE
-        $("qrCode").textContent = "";
-
-        if (window.QRCode) {
-
-          new QRCode($("qrCode"), {
-            text: link,
-            width: 180,
-            height: 180
-          });
-
-        } else {
-
-          $("qrCode").textContent =
-            "Không tải được thư viện mã QR.";
-
-        }
-      });
-
-      // SAO CHÉP LIÊN KẾT
-      $("copyBtn").addEventListener("click", async () => {
-
-        const input = $("shareLink");
-
-        try {
-
-          await navigator.clipboard.writeText(input.value);
-          $("copyBtn").textContent = "Đã sao chép";
-
-        } catch {
-
-          input.focus();
-          input.select();
-
-          $("copyBtn").textContent =
-            "Chọn link để sao chép";
-
-        }
-      });
-
-      // KẾT NỐI GIAO DIỆN VỚI DATACHANNEL
-      // GIỮ NGUYÊN CODE TRONG CLIENT.JS
-
-      const originalSetup = setupDataChannel;
-
-      setupDataChannel = function(channel) {
-
-        originalSetup(channel);
-
-        // KHI DATACHANNEL MỞ
-        channel.addEventListener("open", () => {
-
-          if (!selectedFile) return;
-
-          // GỬI THÔNG TIN FILE QUA P2P
-          channel.send(JSON.stringify({
-            type: "file-meta",
-            name: selectedFile.name,
-            size: selectedFile.size,
-            mime: selectedFile.type
-          }));
-
-        });
-
-        // NGƯỜI NHẬN ĐỌC METADATA
-        channel.addEventListener("message", e => {
-
-          if (!roomFromLink) return;
-          if (typeof e.data !== "string") return;
-
-          try {
-
-            const data = JSON.parse(e.data);
-
-            if (data.type !== "file-meta") return;
-
-            $("incomingName").textContent =
-              data.name || "Không rõ tên";
-
-            $("incomingSize").textContent =
-              formatBytes(Number(data.size));
-
-            $("receiveNote").textContent =
-              "Đã nhận thông tin file qua P2P.";
-
-          } catch {
-            // Tin nhắn khác do client.js xử lý
-          }
-        });
-      };
-
-      // API CHO MODULE RECEIVER CỦA NHÓM
-      window.P2PFileUI = {
-
-        getSelectedFile: () => selectedFile,
-
-        setReceiveProgress(value) {
-
-          $("receiveProgress").hidden = false;
-
-          $("receiveProgress").value = Math.max(
-            0, Math.min(100, Number(value) || 0)
-          );
-        },
-
-        setReceivedFile(blob, fileName) {
-
-          if (!(blob instanceof Blob)) return;
-
-          receivedFile = {
-            blob,
-            fileName: fileName || "download"
-          };
-
-          $("downloadBtn").disabled = false;
-
-          $("receiveNote").textContent =
-            "File đã sẵn sàng để tải xuống.";
-        }
-      };
-
-      // TẢI FILE SAU KHI RECEIVER GHÉP XONG
-      $("downloadBtn").addEventListener("click", () => {
-
-        if (!receivedFile) return;
-
-        const url = URL.createObjectURL(
-          receivedFile.blob
-        );
-
-        const a = document.createElement("a");
-
-        a.href = url;
-        a.download = receivedFile.fileName;
-
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-
-        setTimeout(() => {
-          URL.revokeObjectURL(url);
-        }, 60000);
-
-      });
-
-    })();
-  </script>
-
-<script src="/pwa-register.js"></script>
-<script src="/file-transfer.js"></script>
+  <script src="/vendor/qrcode.js"></script>
+  <script type="module" src="/js/app.js"></script>
+  <script src="/pwa-register.js"></script>
 </body>
 </html>
