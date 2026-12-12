@@ -1,15 +1,10 @@
 /**
- * Lớp kết nối WebRTC: signaling qua Socket.io + RTCPeerConnection + RTCDataChannel.
- *
- *  - SenderHub:    người gửi, mỗi người nhận có một RTCPeerConnection riêng (theo clientId).
- *  - ReceiverLink: người nhận, tự động nối lại (backoff) khi ICE failed / mất kênh / sender online lại.
- *
- * Mọi gói signaling mang theo "cid" (mã của lần kết nối) để bỏ qua các ICE candidate muộn
- * thuộc về kết nối cũ sau khi đã tái kết nối.
+ * Lớp kết nối WebRTC: Mạng lưới đầy đủ (Full Mesh).
+ * Các Peer có thể chủ động kết nối với tất cả các Peer khác trong phòng.
  */
 import { Emitter, randomId, emitAck } from './util.js';
 
-export const LOW_WATER = 256 * 1024;       // bufferedAmountLowThreshold
+export const LOW_WATER = 256 * 1024;       
 export const DC_LABEL = 'file';
 
 export function rtcConfig(ice, forceRelay) {
@@ -25,11 +20,8 @@ function setupChannel(ch) {
   return ch;
 }
 
-// ====================================================================== SENDER
+// ====================================================================== SENDER (SEEDER)
 export class SenderHub extends Emitter {
-  /**
-   * @param {{socket:any, ice:any, forceRelay?:boolean}} o
-   */
   constructor({ socket, ice, forceRelay = false }) {
     super();
     this.socket = socket;
@@ -48,7 +40,6 @@ export class SenderHub extends Emitter {
     const res = await this._create();
     if (!res.ok) throw new Error(res.error || 'Không tạo được phiên');
     this.fileId = res.fileId;
-    // Rớt signaling rồi tự nối lại -> lấy lại phiên bằng token
     this.socket.on('connect', async () => {
       try {
         const r = await this._create();
@@ -64,24 +55,26 @@ export class SenderHub extends Emitter {
     });
   }
 
-  updateMeta(meta) {
-    this.meta = meta;
-    if (this.fileId && this.socket.connected) this._create().catch(() => {});
-  }
-
   _bind() {
     const s = this.socket;
     s.on('disconnect', () => this.emit('signaling', 'offline'));
     s.on('peer:joined', ({ peerId, clientId }) => this._connectPeer(peerId, clientId));
     s.on('signal', ({ from, data }) => this._onSignal(from, data));
+    
+    // [NEW] Dọn dẹp kết nối khi Leecher rời phòng
+    s.on('peer:left', ({ peerId }) => {
+      for (const p of [...this.peers.values()]) {
+        if (p.peerId === peerId) {
+          this._closePeer(p);
+          this.emit('peer-close', p); // Báo cho app.js biết
+        }
+      }
+    });
   }
 
   _connectPeer(peerId, clientId) {
     const old = this.peers.get(clientId);
-    if (old && old.peerId === peerId &&
-        old.pc.connectionState === 'connected' && old.channel.readyState === 'open') {
-      return; // P2P vẫn sống, signaling chỉ vừa nối lại
-    }
+    if (old && old.peerId === peerId && old.pc.connectionState === 'connected' && old.channel.readyState === 'open') return;
     if (old) this._closePeer(old);
 
     const cid = randomId(6);
@@ -95,7 +88,7 @@ export class SenderHub extends Emitter {
     channel.addEventListener('open', () => this.emit('peer-open', peer));
     channel.addEventListener('close', () => this.emit('peer-close', peer));
 
-    this.emit('peer', peer); // để tầng truyền file gắn handler ngay
+    this.emit('peer', peer);
 
     pc.createOffer()
       .then(o => pc.setLocalDescription(o))
@@ -112,6 +105,7 @@ export class SenderHub extends Emitter {
     let peer = null;
     for (const p of this.peers.values()) if (p.peerId === from && p.cid === data.cid) peer = p;
     if (!peer) return;
+    
     try {
       if (data.answer) {
         await peer.pc.setRemoteDescription(data.answer);
@@ -130,20 +124,15 @@ export class SenderHub extends Emitter {
     try { peer.pc.close(); } catch {}
   }
 
-  /** Dùng cho kịch bản kiểm thử: giả lập đứt P2P phía người gửi */
   dropAll() { for (const p of [...this.peers.values()]) { try { p.pc.close(); } catch {} } }
-
   close() {
     this.socket.emit('session:close');
     for (const p of [...this.peers.values()]) this._closePeer(p);
   }
 }
 
-// ==================================================================== RECEIVER
+// ==================================================================== RECEIVER (MESH NODE)
 export class ReceiverLink extends Emitter {
-  /**
-   * @param {{socket:any, ice:any, fileId:string, clientId:string, forceRelay?:boolean|null}} o
-   */
   constructor({ socket, ice, fileId, clientId, forceRelay = null }) {
     super();
     this.socket = socket;
@@ -151,12 +140,8 @@ export class ReceiverLink extends Emitter {
     this.fileId = fileId;
     this.clientId = clientId;
     this.forceRelayOverride = forceRelay;
-    this.cur = null;            // kết nối hiện tại {pc, cid, peerId, channel, ...}
-    this.attempt = 0;
-    this.maxAttempts = 40;
-    this.joined = false;
+    this.connections = new Map(); // peerId -> conn
     this.stopped = false;
-    this.senderOnline = false;
     this._bind();
   }
 
@@ -164,139 +149,137 @@ export class ReceiverLink extends Emitter {
     if (!this.socket.connected) await new Promise(r => this.socket.once('connect', r));
     const res = await emitAck(this.socket, 'session:join', { fileId: this.fileId, clientId: this.clientId });
     if (!res.ok) throw new Error(res.error || 'Không vào được phiên');
+    
     this.meta = res.meta;
     this.options = res.options;
-    this.forceRelay = this.forceRelayOverride ?? !!res.options?.forceRelay;
-    this.senderOnline = res.senderOnline;
-    this.joined = true;
+    if (this.forceRelayOverride !== null) this.forceRelay = this.forceRelayOverride;
+    else this.forceRelay = !!res.options?.forceRelay;
+    
+    // KẾT NỐI TỚI TẤT CẢ CÁC PEER ĐANG CÓ MẶT TRONG PHÒNG
+    if (res.peers && res.peers.length > 0) {
+        for (const peerId of res.peers) {
+            this._connectToPeer(peerId);
+        }
+    }
+    
     this.emit('joined', res);
-    this._armJoinTimer();
     return res;
   }
 
   _bind() {
     const s = this.socket;
     s.on('signal', ({ from, data }) => this._onSignal(from, data));
-    s.on('sender:offline', () => { this.senderOnline = false; this.emit('sender', 'offline'); });
-    s.on('sender:online', () => {
-      this.senderOnline = true; this.emit('sender', 'online');
-      if (!this._alive()) this._rejoin('sender-online', 0);
+    
+    // Khi có người mới vào phòng, chủ động kết nối tới họ
+    s.on('peer:joined', ({ peerId }) => {
+        this._connectToPeer(peerId);
     });
-    s.on('session:closed', ({ reason }) => { this.stopped = true; this.emit('closed', reason); });
-    s.on('disconnect', () => this.emit('signaling', 'offline'));
-    s.on('connect', () => {
-      this.emit('signaling', 'online');
-      // Chỉ cần vào lại phiên nếu P2P đã chết; nếu P2P còn sống thì cứ để nó chạy tiếp
-      if (this.joined && !this._alive()) this._rejoin('signaling-back', 0);
+
+    // [NEW] Khi có người rời phòng, đóng kết nối WebRTC với người đó
+    s.on('peer:left', ({ peerId }) => {
+        this._removeConnection(peerId);
+        this.emit('peer-left', peerId); 
+    });
+
+    // [NEW] Lắng nghe sự kiện Sender rớt mạng / quay lại
+    s.on('sender:offline', () => this.emit('sender-offline'));
+    s.on('sender:online', () => this.emit('sender-online'));
+
+    s.on('session:closed', ({ reason }) => { 
+        this.stopped = true; 
+        this.emit('closed', reason); 
     });
   }
 
-  _alive() {
-    return !!(this.cur && this.cur.channel && this.cur.channel.readyState === 'open' &&
-              this.cur.pc.connectionState !== 'failed');
+  // Hàm tạo kết nối Mesh (Có cơ chế chống xung đột)
+  async _connectToPeer(peerId) {
+    if (this.connections.has(peerId) || this.stopped) return;
+    
+    // QUY TẮC CHỐNG XUNG ĐỘT (GLARE): 
+    // Chỉ máy có socket.id nhỏ hơn mới được quyền chủ động gửi Offer.
+    // Máy có ID lớn hơn sẽ ngồi chờ nhận Offer.
+    if (this.socket.id > peerId) return;
+
+    const cid = randomId(6);
+    const pc = new RTCPeerConnection(rtcConfig(this.ice, this.forceRelay));
+    const channel = setupChannel(pc.createDataChannel(DC_LABEL, { ordered: true }));
+    
+    const conn = { peerId, cid, pc, channel, pending: [], remoteSet: false };
+    this.connections.set(peerId, conn);
+
+    pc.onicecandidate = e => e.candidate && this._signal(peerId, { cid, candidate: e.candidate.toJSON() });
+    channel.addEventListener('open', () => this.emit('open', conn));
+    channel.addEventListener('close', () => this._removeConnection(peerId));
+    
+    // Báo cho tầng truyền file (transfer.js) biết có kênh mới
+    this.emit('channel', channel, peerId);
+
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    this._signal(peerId, { cid, offer: pc.localDescription.toJSON() });
   }
 
   async _onSignal(from, data) {
     if (!data || this.stopped) return;
     try {
-      if (data.offer) return await this._accept(from, data.cid, data.offer);
-      const c = this.cur;
-      if (data.candidate && c && c.cid === data.cid && c.peerId === from) {
-        if (c.remoteSet) await c.pc.addIceCandidate(data.candidate);
-        else c.pending.push(data.candidate);
+      if (data.offer) {
+        // Nhận Offer -> Tạo Answer
+        let conn = this.connections.get(from);
+        if (!conn) {
+            const pc = new RTCPeerConnection(rtcConfig(this.ice, this.forceRelay));
+            conn = { peerId: from, cid: data.cid, pc, channel: null, pending: [], remoteSet: false };
+            this.connections.set(from, conn);
+            
+            pc.onicecandidate = e => e.candidate && this._signal(from, { cid: data.cid, candidate: e.candidate.toJSON() });
+            pc.ondatachannel = e => {
+                conn.channel = setupChannel(e.channel);
+                conn.channel.addEventListener('open', () => this.emit('open', conn));
+                conn.channel.addEventListener('close', () => this._removeConnection(from));
+                this.emit('channel', conn.channel, from);
+            };
+        }
+        
+        await conn.pc.setRemoteDescription(data.offer);
+        conn.remoteSet = true;
+        for (const x of conn.pending.splice(0)) await conn.pc.addIceCandidate(x);
+        
+        const answer = await conn.pc.createAnswer();
+        await conn.pc.setLocalDescription(answer);
+        this._signal(from, { cid: data.cid, answer: conn.pc.localDescription.toJSON() });
+        
+      } else if (data.answer) {
+        // Nhận Answer (Dành cho bên chủ động gọi)
+        const conn = this.connections.get(from);
+        if (conn && conn.cid === data.cid) {
+            await conn.pc.setRemoteDescription(data.answer);
+            conn.remoteSet = true;
+            for (const c of conn.pending.splice(0)) await conn.pc.addIceCandidate(c);
+        }
+      } else if (data.candidate) {
+        const conn = this.connections.get(from);
+        if (conn && conn.cid === data.cid) {
+            if (conn.remoteSet) await conn.pc.addIceCandidate(data.candidate);
+            else conn.pending.push(data.candidate);
+        }
       }
     } catch (e) { console.warn('signal lỗi', e); }
   }
 
-  async _accept(from, cid, offer) {
-    this._closeCurrent();
-    const pc = new RTCPeerConnection(rtcConfig(this.ice, this.forceRelay));
-    const c = this.cur = { pc, cid, peerId: from, channel: null, pending: [], remoteSet: false, discTimer: null };
-
-    pc.ondatachannel = e => {
-      const ch = c.channel = setupChannel(e.channel);
-      ch.addEventListener('open', () => { this.attempt = 0; clearTimeout(this._joinTimer); this.emit('open', c); });
-      ch.addEventListener('close', () => {
-        if (this.cur === c && !this.stopped) { this.emit('channel-close', c); this._rejoin('channel-closed'); }
-      });
-      this.emit('channel', ch, c);
-    };
-    pc.onicecandidate = e => e.candidate &&
-      this.socket.emit('signal', { to: from, data: { cid, candidate: e.candidate.toJSON() } });
-    pc.onconnectionstatechange = () => {
-      const st = pc.connectionState;
-      if (this.cur !== c) return;
-      this.emit('state', st);
-      clearTimeout(c.discTimer);
-      if (st === 'failed') this._rejoin('ice-failed');
-      else if (st === 'disconnected') c.discTimer = setTimeout(() => {
-        if (this.cur === c && pc.connectionState !== 'connected') this._rejoin('disconnected');
-      }, 6000);
-    };
-
-    await pc.setRemoteDescription(offer);
-    c.remoteSet = true;
-    for (const x of c.pending.splice(0)) await pc.addIceCandidate(x);
-    await pc.setLocalDescription(await pc.createAnswer());
-    this.socket.emit('signal', { to: from, data: { cid, answer: pc.localDescription.toJSON() } });
+  _signal(to, payload) {
+    this.socket.emit('signal', { to, data: payload });
   }
 
-  _closeCurrent() {
-    const c = this.cur;
-    this.cur = null;
-    if (!c) return;
-    clearTimeout(c.discTimer);
-    try { c.channel?.close(); } catch {}
-    try { c.pc.close(); } catch {}
-  }
-
-  _armJoinTimer() {
-    clearTimeout(this._joinTimer);
-    // Nếu 15 s sau khi vào phiên mà kênh vẫn chưa mở -> thử lại
-    this._joinTimer = setTimeout(() => {
-      if (!this._alive() && !this.stopped) this._rejoin('join-timeout', 0);
-    }, 15000);
-  }
-
-  /** Huỷ kết nối hiện tại và xin người gửi dựng kết nối mới. */
-  _rejoin(reason, delay) {
-    if (this.stopped || this._rejoining) return;
-    this._rejoining = true;
-    this._closeCurrent();
-    this.attempt++;
-    if (this.attempt > this.maxAttempts) {
-      this._rejoining = false;
-      this.stopped = true;
-      return this.emit('failed', reason);
+  _removeConnection(peerId) {
+    const conn = this.connections.get(peerId);
+    if (conn) {
+        try { conn.channel?.close(); } catch {}
+        try { conn.pc.close(); } catch {}
+        this.connections.delete(peerId);
     }
-    const wait = delay ?? Math.min(1000 * this.attempt, 5000);
-    this.emit('reconnecting', { reason, attempt: this.attempt, wait });
-    setTimeout(async () => {
-      this._rejoining = false;
-      if (this.stopped) return;
-      try {
-        if (this.socket.connected) {
-          await emitAck(this.socket, 'session:join', { fileId: this.fileId, clientId: this.clientId });
-        }
-      } catch { /* signaling chưa sẵn sàng: lần thử sau */ }
-      this._armJoinTimer();
-    }, wait);
-  }
-
-  /** Buộc dựng lại kết nối P2P (dùng khi phát hiện treo/stall). */
-  reconnect(reason = 'manual', delay = 0) { this._rejoin(reason, delay); }
-
-  /** Dùng cho kịch bản kiểm thử: giả lập đứt P2P phía người nhận (kích hoạt cơ chế tự nối lại) */
-  simulateDrop() {
-    const c = this.cur;
-    if (!c) return;
-    try { c.pc.close(); } catch {}   // close() không phát sự kiện connectionstatechange -> tự xử lý
-    this._rejoin('simulated-drop', 500);
   }
 
   close() {
     this.stopped = true;
-    clearTimeout(this._joinTimer);
-    this._closeCurrent();
+    for (const peerId of this.connections.keys()) this._removeConnection(peerId);
   }
 }
