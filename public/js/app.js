@@ -1,5 +1,5 @@
 /**
- * Giao diện chính: trang người gửi (kéo thả → link + QR) và trang người nhận (#file-<id>).
+ * Giao diện chính: Đã nâng cấp lên kiến trúc Mạng lưới (Mesh/Swarm).
  */
 import {
   randomId, formatBytes, formatRate, formatDuration, loadIceConfig, MB,
@@ -30,7 +30,6 @@ const rafThrottle = fn => {
   };
 };
 
-/** Tốc độ trượt trong ~2 s gần nhất. */
 class RateMeter {
   constructor() { this.pts = []; }
   add(bytes) {
@@ -69,13 +68,12 @@ function copyText(text, onOk, onFail) {
 function initSender() {
   $('senderView').hidden = false;
   if (params.get('chunk')) $('optChunk').value = params.get('chunk');
-  if (params.get('hash') === '0') $('optHash').checked = false;
   if (params.get('relay') === '1') $('optRelay').checked = true;
   if (params.get('debug') === '1') { $('tech').open = true; $('advOpts').open = true; }
 
   let sender = null, hub = null, started = false;
-  const peerRows = new Map();   // clientId -> {el, meter}
-  const monitors = new Map();   // clientId -> StatsMonitor
+  const peerRows = new Map();   
+  const monitors = new Map();   
   let n = 0;
 
   const zone = $('dropZone');
@@ -102,7 +100,9 @@ function initSender() {
     $('advOpts').hidden = true;
 
     const forceRelay = $('optRelay').checked;
-    const opts = { chunkSize: Number($('optChunk').value) || 65536, hash: $('optHash').checked };
+    const opts = { chunkSize: Number($('optChunk').value) || 65536 };
+    
+    // Sender bây giờ là Seeder (chỉ phục vụ các mảnh)
     sender = new FileSender({ source: new FileSource(file), opts });
     hub = new SenderHub({ socket, ice, forceRelay });
 
@@ -119,21 +119,18 @@ function initSender() {
       $('shareLink').value = link;
       $('copyBtn').disabled = false;
       renderQr(link);
-      setStatus('Đang chờ người nhận mở link…');
+      setStatus('Đang chờ người nhận kết nối...');
     } catch (e) {
       setStatus('Lỗi: ' + e.message);
       return;
     }
 
-    if (opts.hash) {
-      $('hashRow').hidden = false; $('hashProgress').hidden = false;
-      sender.computeHash(rafThrottle((done, total) => {
-        $('hashProgress').value = Math.floor(done * 100 / Math.max(total, 1));
-      })).then(h => {
-        $('hashText').textContent = h;
+    $('hashRow').hidden = false; $('hashProgress').hidden = false;
+    sender.on('ready', () => {
+        $('hashText').textContent = "Đã sẵn sàng (Piece Hashes)";
         $('hashProgress').hidden = true;
-      });
-    }
+    });
+    
     window.__p2p = { sender, hub, socket };
   }
 
@@ -158,7 +155,7 @@ function initSender() {
     if (!peerRows.size) $('peers').innerHTML = '';
     const el = document.createElement('div');
     el.className = 'peer';
-    el.innerHTML = `<div class="top"><b>Người nhận #${++n}</b><span class="st">Đang kết nối…</span></div>
+    el.innerHTML = `<div class="top"><b>Leecher #${++n}</b><span class="st">Đang kết nối…</span></div>
       <progress max="100" value="0"></progress><div class="statline"></div>`;
     $('peers').appendChild(el);
     r = { el, meter: new RateMeter(), st: el.querySelector('.st'), bar: el.querySelector('progress'), info: el.querySelector('.statline') };
@@ -168,67 +165,51 @@ function initSender() {
 
   function wire() {
     const refreshPeer = rafThrottle(ctx => {
-      const r = peerRow(ctx.clientId), size = sender.source.size;
-      r.meter.add(ctx.acked);
-      r.bar.value = size ? Math.floor(ctx.acked * 100 / size) : 100;
-      r.info.innerHTML = `<span><b>${formatBytes(ctx.acked)}</b> / ${formatBytes(size)}</span><span>Tốc độ: <b>${formatRate(r.meter.rate())}</b></span>`;
+      const r = peerRow(ctx.clientId);
+      r.meter.add(ctx.sent);
+      r.info.innerHTML = `<span>Đã gửi: <b>${formatBytes(ctx.sent)}</b></span><span>Tốc độ: <b>${formatRate(r.meter.rate())}</b></span>`;
     });
 
-    hub.on('peer', peer => { peerRow(peer.clientId); sender.attach(peer); });
+    hub.on('peer', peer => { 
+        peerRow(peer.clientId); 
+        sender.attach(peer); 
+    });
+    
     hub.on('peer-open', peer => {
       const r = peerRow(peer.clientId);
-      r.st.textContent = 'Đã kết nối P2P';
+      r.st.textContent = 'Đã kết nối P2P (Seeder)';
       monitors.get(peer.clientId)?.stop();
       const m = new StatsMonitor(peer.pc);
       monitors.set(peer.clientId, m);
       m.on('sample', s => { updateTech(s); r.pathLabel = s.pathLabel; r.rtt = s.rttMs; });
       $('btnDrop').disabled = false;
-      setStatus('Kết nối P2P thành công!');
+      setStatus('Có Leecher kết nối. Đang phục vụ...');
     });
+    
     hub.on('peer-state', (peer, st) => {
-      if (st === 'failed' || st === 'disconnected') peerRow(peer.clientId).st.textContent = 'Mất kết nối – chờ người nhận nối lại…';
+      if (st === 'failed' || st === 'disconnected') {
+        peerRow(peer.clientId).st.textContent = 'Mất kết nối – chờ nối lại…';
+      } else if (st === 'connected') {
+        peerRow(peer.clientId).st.textContent = 'Đã kết nối P2P (Seeder)';
+      }
     });
+
+    // [NEW] Xử lý khi Leecher đóng tab
     hub.on('peer-close', peer => {
       const r = peerRow(peer.clientId);
-      if (!/Hoàn tất/.test(r.st.textContent)) r.st.textContent = 'Kênh đã đóng – chờ nối lại…';
+      r.st.textContent = 'Đã ngắt kết nối (Leecher rời đi)';
+      r.st.style.color = '#dc2626'; // Màu đỏ
+      monitors.get(peer.clientId)?.stop();
+      monitors.delete(peer.clientId);
     });
-    hub.on('signaling', st => {
-      if (st === 'offline') setStatus('Mất kết nối tới Signaling Server (các kết nối P2P đang chạy vẫn tiếp tục)');
-      else if (st === 'online') setStatus('Đã kết nối lại Signaling Server');
-      else setStatus('Không lấy lại được phiên – hãy tạo link mới');
-    });
-
-    sender.on('start', (ctx, offset) => {
-      const r = peerRow(ctx.clientId);
-      r.st.textContent = offset > 0 ? `Tiếp tục gửi từ ${formatBytes(offset)}` : 'Đang gửi…';
-    });
+    
     sender.on('progress', refreshPeer);
-    sender.on('done', (ctx, m) => {
-      const r = peerRow(ctx.clientId);
-      r.bar.value = 100;
-      const rep = m.report || {};
-      r.st.textContent = m.ok ? 'Hoàn tất ✔' : 'Thất bại ✘';
-      r.info.innerHTML = `<span>Người nhận xác nhận: <b>${m.ok ? 'đủ dữ liệu' : 'LỖI'}</b>${rep.hashOk === true ? ', SHA-256 khớp ✔' : ''}</span>` +
-        `<span>Tốc độ TB: <b>${formatRate(rep.avgBps)}</b></span><span>Thời gian: <b>${formatDuration(rep.durationMs)}</b></span>` +
-        (rep.interruptions?.length ? `<span>Gián đoạn: <b>${rep.interruptions.length}</b> lần</span>` : '');
+    
+    $('btnDrop').addEventListener('click', () => {
+      hub.dropAll();
+      setStatus('Đã ngắt toàn bộ kết nối. Hãy F5 để làm mới.');
     });
-    sender.on('error', (ctx, err) => { peerRow(ctx.clientId).st.textContent = 'Lỗi gửi: ' + err.message; });
-
-    // Số liệu kiểm soát luồng
-    setInterval(() => {
-      let buf = 0, pb = 0, pw = 0, res = 0;
-      for (const c of sender.ctxs.values()) {
-        if (c.channel.readyState === 'open') buf += c.channel.bufferedAmount;
-        pb += c.pauses.buffer; pw += c.pauses.window; res += c.resumes;
-      }
-      $('sBuf').textContent = formatBytes(buf);
-      $('sPause').textContent = `${pb} / ${pw}`;
-      $('sResume').textContent = String(res);
-    }, 500);
-
-    $('btnDrop').addEventListener('click', () => hub.dropAll());
   }
-
 }
 
 // ================================================================ NGƯỜI NHẬN
@@ -242,8 +223,9 @@ function initReceiver(fileId) {
   const link = new ReceiverLink({
     socket, ice, fileId, clientId, forceRelay: params.get('relay') === '1' ? true : null,
   });
+  
   const receiver = new FileReceiver();
-  let monitor = null, sinkInfo = null, savedBlob = null, resumes = 0, reconnects = 0;
+  let monitor = null, savedBlob = null;
   const meter = new RateMeter();
 
   window.__p2p = { link, receiver, socket, get monitor() { return monitor; } };
@@ -254,49 +236,77 @@ function initReceiver(fileId) {
   };
   const note = t => { $('receiveNote').textContent = t; };
 
-  // --- Tín hiệu & kết nối --------------------------------------------------
+  // --- Kết nối mạng lưới ---------------------------------------------------
   link.join().then(res => {
     $('incomingName').textContent = res.meta.name;
     $('incomingSize').textContent = formatBytes(res.meta.size);
-    note(res.senderOnline ? 'Đang thiết lập kết nối P2P với người gửi…' : 'Người gửi đang ngoại tuyến, đang chờ…');
-    setStatus('Đang bắt tay WebRTC…');
+    
+    if (res.senderOnline) {
+      note('Đang tìm kiếm các Peer trong mạng lưới...');
+    } else {
+      note('Máy gửi gốc đang offline. Đang tìm Peer khác có file...');
+      banner('Máy gửi gốc đã rời đi, đang kết nối với các Seeder khác', 'bad');
+    }
+    setStatus('Đang bắt tay WebRTC (Mesh)...');
   }).catch(e => { banner(e.message, 'bad'); setStatus('Lỗi'); note(''); });
 
-  link.on('channel', ch => receiver.attach(ch));
+  // Khi có kênh kết nối mới (từ Sender hoặc từ một Leecher khác)
+  link.on('channel', (ch, peerId) => {
+      receiver.attach(ch, peerId);
+  });
+
   link.on('open', c => {
     monitor?.stop();
     monitor = new StatsMonitor(c.pc);
     monitor.on('sample', updateTech);
     $('btnDrop').disabled = false;
-    setStatus('Kết nối P2P thành công!');
-    if (receiver.state === 'waiting' || receiver.state === 'ready') note('Đã kết nối P2P. Đang nhận thông tin file…');
-  });
-  link.on('reconnecting', ({ reason, attempt }) => {
-    reconnects++;
-    receiver.markLost();
-    $('sResume').textContent = `${reconnects} / ${resumes}`;
-    setStatus('Mất kết nối – đang nối lại…');
-    if (receiver.started && receiver.state !== 'done') {
-      banner(`Mất kết nối P2P (${reason}). Đang thử nối lại, lần ${attempt}… Phần đã nhận (${formatBytes(receiver.committed)}) được giữ nguyên.`);
+    
+    // Nếu chưa tải hoặc đang tải thì cập nhật status
+    if (receiver.state !== 'done' && receiver.state !== 'receiving') {
+      setStatus('Đã kết nối vào mạng lưới!');
+      note('Sẵn sàng nhận dữ liệu từ Swarm.');
     }
   });
-  link.on('sender', st => {
-    if (st === 'offline') banner('Người gửi tạm mất kết nối tới server. Đang chờ họ quay lại…');
+
+  // --- [NEW] Các sự kiện sinh tồn của Swarm --------------------------------
+  
+  // Báo cho người dùng biết họ đã thành Seeder
+  receiver.on('seeding', () => {
+    banner('🌱 Bạn đang chia sẻ file cho mạng lưới!', 'ok');
+    note('Đã tải xong 100%. Bạn trở thành Seeder thay thế cho máy gốc.');
+    setStatus('Hoạt động như Seeder');
   });
-  link.on('failed', () => { banner('Không thể nối lại sau nhiều lần thử. Hãy tải lại trang hoặc xin link mới.', 'bad'); setStatus('Thất bại'); });
-  link.on('closed', () => {
-    if (receiver.state !== 'done') { banner('Người gửi đã đóng phiên chia sẻ.', 'bad'); setStatus('Phiên đã đóng'); }
+
+  // Khi Sender gốc rớt mạng
+  link.on('sender-offline', () => {
+    if (receiver.state === 'done' || receiver.isComplete()) {
+      note('Người gửi gốc đã rời đi. Bạn vẫn đang chia sẻ file này cho người khác.');
+    } else {
+      note('⚠️ Người gửi gốc đã rời đi. Đang tải nốt từ các Peer khác (nếu có)...');
+      banner('Mất kết nối với máy gửi gốc. Swarm vẫn đang hoạt động.', 'bad');
+    }
   });
-  link.on('signaling', st => { if (st === 'offline') setStatus('Mất kết nối Signaling (P2P đang chạy vẫn tiếp tục)'); });
-  receiver.on('stalled', () => { banner('Không nhận được dữ liệu trong 12 giây – đang dựng lại kết nối…'); link.reconnect('stalled'); });
+
+  // Khi Sender gốc quay lại
+  link.on('sender-online', () => {
+    note('Người gửi gốc đã quay trở lại.');
+    if (receiver.state !== 'done' && !receiver.isComplete()) {
+      banner('', ''); // Xoá banner lỗi
+    }
+  });
+
+  // Khi một Peer khác (Leecher) rời đi
+  link.on('peer-left', (peerId) => {
+    console.log(`Peer ${peerId} đã rời mạng lưới.`);
+  });
 
   // --- Thông tin file ------------------------------------------------------
   receiver.on('info', info => {
     $('incomingName').textContent = info.name;
     $('incomingSize').textContent = formatBytes(info.size);
-    $('incomingHash').textContent = info.hash || (info.hashing ? 'người gửi đang tính…' : 'không dùng');
+    $('incomingHash').textContent = `Đã xác thực ${info.totalChunks} mảnh`;
     if (receiver.state === 'ready') {
-      note('Sẵn sàng. Bấm "Tải file xuống" để nhận trực tiếp từ máy người gửi.');
+      note('Sẵn sàng. Bấm "Tải file xuống" để bắt đầu tải song song.');
       $('downloadBtn').disabled = false;
     }
   });
@@ -312,40 +322,35 @@ function initReceiver(fileId) {
     st.innerHTML = `<span><b>${formatBytes(done)}</b> / ${formatBytes(total)} (${Math.floor(done * 100 / Math.max(total, 1))}%)</span>` +
       `<span>Tốc độ: <b>${formatRate(rate)}</b></span><span>Còn lại: <b>${formatDuration(eta)}</b></span>`;
   });
+  
   receiver.on('progress', showProgress);
-  receiver.on('state', (s, extra) => {
-    if (s === 'receiving' && extra?.resumed) {
-      resumes++;
-      $('sResume').textContent = `${reconnects} / ${resumes}`;
-      banner(`Đã nối lại thành công – tiếp tục từ ${formatBytes(receiver.committed)} ✔`, 'ok');
-      setStatus('Đang nhận file…');
-      meter.reset();
-    } else if (s === 'receiving') {
-      banner(''); setStatus('Đang nhận file…'); note('Đang nhận dữ liệu qua P2P…');
+  
+  receiver.on('state', (s) => {
+    if (s === 'receiving') {
+      banner(''); setStatus('Đang tải song song (Swarm)...'); note('Nhận dữ liệu từ nhiều nguồn...');
     } else if (s === 'verifying') {
-      note('Đã nhận đủ. Đang kiểm tra SHA-256…');
+      note('Đã nhận đủ. Đang ghép file...');
     }
   });
 
-  receiver.on('complete', async ({ report, blob }) => {
+  receiver.on('complete', async ({ blob }) => {
     if (monitor) await monitor.poll();
     savedBlob = blob || null;
     $('receiveProgress').value = 100;
-    banner('');
+    
+    // Không xoá banner nếu đang có thông báo seeding
+    if (receiver.state !== 'done') banner('');
+    
     setStatus('Hoàn tất');
-    note(report.hashOk === true ? 'Tải xong. SHA-256 hai đầu khớp ✔' :
-         report.hashOk === null ? 'Tải xong (người gửi tắt kiểm tra SHA-256).' : '');
-    const sum = monitor ? monitor.summary(0) : {};
+    note('Tải xong. Toàn vẹn dữ liệu (Piece Hashes) đã được xác thực ✔');
+    
     const R = $('recvResult'); R.hidden = false;
-    R.innerHTML = `<p><b>Kết quả</b></p>
-      <p>Thời gian: <b>${formatDuration(report.durationMs)}</b> – Tốc độ trung bình: <b>${formatRate(report.avgBps)}</b></p>
-      <p>Đường truyền: <b>${sum.pathLabel || '—'}</b> (${sum.localType || '?'} → ${sum.remoteType || '?'}, ${(sum.protocol || '?').toUpperCase()})</p>
-      <p>RTT trung bình: <b>${sum.rttAvgMs != null ? sum.rttAvgMs.toFixed(0) + ' ms' : '—'}</b> – Chunk: <b>${report.chunk / 1024} KB</b></p>
-      <p>SHA-256 cục bộ: <code>${report.localHash || '—'}</code></p>
-      <p>Số lần gián đoạn được phục hồi: <b>${report.interruptions.length}</b>${report.interruptions.length ? ' (' + report.interruptions.map(i => formatDuration(i.outageMs ?? i.ms)).join(', ') + ')' : ''}</p>`;
+    R.innerHTML = `<p><b>Kết quả:</b> Đã tải thành công từ mạng lưới P2P.</p>`;
+    
     $('downloadBtn').disabled = true;
     if (blob) { $('saveBtn').hidden = false; triggerSave(); }
   });
+
   receiver.on('error', err => {
     banner('Lỗi: ' + err.message, 'bad'); setStatus('Lỗi'); note('');
     $('downloadBtn').disabled = false;
@@ -368,11 +373,11 @@ function initReceiver(fileId) {
     let sink = null;
     if (canStreamToDisk()) {
       try { sink = await FileSystemSink.pick(info.name); }
-      catch (e) { if (e.name === 'AbortError') return; /* lỗi khác → dùng RAM */ }
+      catch (e) { if (e.name === 'AbortError') return; }
     }
     if (!sink) {
       if (info.size > 1.5 * 1024 * MB &&
-          !confirm('File này rất lớn và trình duyệt sẽ giữ toàn bộ trong RAM, có thể làm tab bị treo. Vẫn tiếp tục?')) return;
+          !confirm('File rất lớn, trình duyệt có thể giữ trong RAM. Vẫn tiếp tục?')) return;
       $('memWarn').hidden = false;
       sink = new MemorySink(info.mime);
     }
@@ -381,12 +386,15 @@ function initReceiver(fileId) {
     receiver.start(sink);
   });
 
-  $('btnDrop').addEventListener('click', () => link.simulateDrop());
-
-  // Số liệu flow-control phía nhận
-  setInterval(() => {
-    $('sBuf').textContent = `cửa sổ đang chờ ghi: ${formatBytes(receiver.received - receiver.committed)} (đỉnh ${formatBytes(receiver.windowPeak)})`;
-  }, 500);
+  // Nút giả lập rớt mạng
+  $('btnDrop').addEventListener('click', () => {
+      // Đóng tất cả kết nối để giả lập rớt mạng
+      for (const peerId of [...link.connections.keys()]) {
+          link._removeConnection(peerId);
+      }
+      banner('Đã ngắt toàn bộ kết nối mạng lưới. Hãy F5 để tải lại.', 'bad');
+      setStatus('Đã ngắt kết nối');
+  });
 }
 
 if (match) initReceiver(match[1]); else initSender();

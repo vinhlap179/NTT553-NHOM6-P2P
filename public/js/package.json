@@ -1,1 +1,15 @@
-{ "type": "module" }
+{
+  "name": "p2p-share",
+  "version": "1.0.0",
+  "description": "P2P File Sharing System",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "dev": "node --watch index.js"
+  },
+  "dependencies": {
+    "express": "^4.18.2",
+    "open": "^8.4.2",
+    "socket.io": "^4.7.2"
+  }
+}

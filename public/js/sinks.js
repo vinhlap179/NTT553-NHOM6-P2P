@@ -1,16 +1,32 @@
 /**
  * Nơi ghi dữ liệu phía người nhận. Giao diện: write(u8, position), close() -> {blob?}, abort()
- *  - FileSystemSink: ghi thẳng ra đĩa bằng File System Access API (Chrome/Edge) → file 1 GB+ không tốn RAM
- *  - MemorySink: gom chunk rồi tạo Blob (Firefox/Safari/điện thoại) → bị giới hạn bởi RAM
- *  - DiscardSink: chỉ đếm byte, bỏ dữ liệu (dùng khi benchmark)
+ * Thêm read(position, length) để có thể chia sẻ lại (Seed) sau khi tải xong.
  */
 
 export class MemorySink {
   kind = 'memory';
-  constructor(mime) { this.mime = mime; this.chunks = []; }
+  constructor(mime) { 
+    this.mime = mime; 
+    this.chunks = []; 
+    this.blob = null; 
+  }
   async write(u8) { this.chunks.push(u8); }
-  async close() { return { blob: new Blob(this.chunks, { type: this.mime }) }; }
-  async abort() { this.chunks = []; }
+  
+  async close() { 
+    this.blob = new Blob(this.chunks, { type: this.mime }); 
+    return { blob: this.blob }; 
+  }
+  
+  async abort() { 
+    this.chunks = []; 
+    this.blob = null; 
+  }
+
+  /** [NEW] Đọc lại mảnh từ RAM để gửi cho peer khác */
+  async read(position, length) {
+    if (!this.blob) throw new Error('Chưa close() - không thể đọc');
+    return await this.blob.slice(position, position + length).arrayBuffer();
+  }
 }
 
 export class DiscardSink {
@@ -18,25 +34,29 @@ export class DiscardSink {
   async write() {}
   async close() { return {}; }
   async abort() {}
+  // Cố tình KHÔNG thêm read() vì benchmark không cần chia sẻ lại
 }
 
 export class FileSystemSink {
   kind = 'disk';
-  constructor(writable) {
+  constructor(writable, handle = null) {
     this.writable = writable;
-    this.parts = []; this.partsSize = 0; this.partsPos = 0; // gộp chunk nhỏ thành khối 1 MB cho đỡ tốn IPC
+    this.handle = handle; // [NEW] Giữ lại handle để lấy File sau khi đóng
+    this.parts = []; this.partsSize = 0; this.partsPos = 0;
+    this._file = null; // [NEW]
   }
 
-  /** PHẢI gọi trực tiếp trong sự kiện click (cần user gesture). */
   static async pick(name) {
     const handle = await window.showSaveFilePicker({ suggestedName: name });
-    return new FileSystemSink(await handle.createWritable());
+    return new FileSystemSink(await handle.createWritable(), handle);
   }
+
   async write(u8, position) {
     if (!this.parts.length) this.partsPos = position;
     this.parts.push(u8); this.partsSize += u8.byteLength;
     if (this.partsSize >= 1024 * 1024) await this._flush();
   }
+
   async _flush() {
     if (!this.parts.length) return;
     const out = new Uint8Array(this.partsSize);
@@ -46,8 +66,25 @@ export class FileSystemSink {
     this.parts = []; this.partsSize = 0;
     await this.writable.write({ type: 'write', position: pos, data: out });
   }
-  async close() { await this._flush(); await this.writable.close(); return {}; }
+
+  async close() { 
+    await this._flush(); 
+    await this.writable.close(); 
+    
+    // [NEW] Lấy lại File object từ ổ cứng để có thể đọc
+    if (this.handle) {
+      try { this._file = await this.handle.getFile(); } catch (e) { console.warn('Không thể đọc lại file', e); }
+    }
+    return {}; 
+  }
+
   async abort() { try { await this.writable.abort(); } catch { /* đã đóng */ } }
+
+  /** [NEW] Đọc lại mảnh từ đĩa cứng để gửi cho peer khác */
+  async read(position, length) {
+    if (!this._file) throw new Error('Chưa close() hoặc không có quyền đọc');
+    return await this._file.slice(position, position + length).arrayBuffer();
+  }
 }
 
 export const canStreamToDisk = () => typeof window !== 'undefined' && 'showSaveFilePicker' in window;
