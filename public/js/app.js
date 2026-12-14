@@ -207,7 +207,7 @@ function initSender() {
     
     $('btnDrop').addEventListener('click', () => {
       hub.dropAll();
-      setStatus('Đã ngắt toàn bộ kết nối. Hãy F5 để làm mới.');
+      setStatus('Đã ngắt kết nối P2P. Người nhận sẽ tự nối lại, không cần F5.');
     });
   }
 }
@@ -300,6 +300,31 @@ function initReceiver(fileId) {
     console.log(`Peer ${peerId} đã rời mạng lưới.`);
   });
 
+  // --- Gián đoạn & tự nối lại ---------------------------------------------
+  let reconnects = 0, resumes = 0;
+  const updResume = () => { $('sResume').textContent = `${reconnects} / ${resumes}`; };
+  receiver.on('interrupted', ({ receivedBytes }) => {
+    reconnects++; updResume();
+    banner(`Mất kết nối P2P. Đang thử nối lại… Phần đã nhận (${formatBytes(receivedBytes)}) được giữ nguyên.`, 'bad');
+    setStatus('Mất kết nối – đang nối lại…');
+  });
+  receiver.on('resumed', ({ receivedBytes, outageMs }) => {
+    resumes++; updResume();
+    banner(`Đã nối lại thành công – tiếp tục từ ${formatBytes(receivedBytes)} ✔ (gián đoạn ${formatDuration(outageMs)})`, 'ok');
+    setStatus('Đang tải song song (Swarm)...');
+  });
+  receiver.on('stalled', () => {
+    banner('Không nhận được dữ liệu trong 12 giây – đang dựng lại kết nối…', 'bad');
+    link.simulateDrop();
+  });
+  link.on('reconnecting', ({ attempt }) => {
+    if (receiver.state === 'receiving') note(`Đang nối lại (lần ${attempt})…`);
+  });
+  link.on('failed', () => {
+    banner('Không thể nối lại sau nhiều lần thử. Hãy tải lại trang hoặc xin link mới.', 'bad');
+    setStatus('Thất bại');
+  });
+
   // --- Thông tin file ------------------------------------------------------
   receiver.on('info', info => {
     $('incomingName').textContent = info.name;
@@ -388,12 +413,9 @@ function initReceiver(fileId) {
 
   // Nút giả lập rớt mạng
   $('btnDrop').addEventListener('click', () => {
-      // Đóng tất cả kết nối để giả lập rớt mạng
-      for (const peerId of [...link.connections.keys()]) {
-          link._removeConnection(peerId);
-      }
-      banner('Đã ngắt toàn bộ kết nối mạng lưới. Hãy F5 để tải lại.', 'bad');
-      setStatus('Đã ngắt kết nối');
+      // Đóng toàn bộ kết nối WebRTC; ReceiverLink sẽ tự nối lại, FileReceiver giữ phần đã nhận
+      link.simulateDrop();
+      setStatus('Đã ngắt kết nối – đang tự nối lại…');
   });
 }
 

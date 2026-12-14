@@ -142,6 +142,11 @@ export class ReceiverLink extends Emitter {
     this.forceRelayOverride = forceRelay;
     this.connections = new Map(); // peerId -> conn
     this.stopped = false;
+    this.attempt = 0;             // số lần đã thử nối lại liên tiếp
+    this.maxAttempts = 40;
+    this._joined = false;
+    this._rejoinTimer = null;
+    this._verifyTimer = null;
     this._bind();
   }
 
@@ -155,10 +160,11 @@ export class ReceiverLink extends Emitter {
     if (this.forceRelayOverride !== null) this.forceRelay = this.forceRelayOverride;
     else this.forceRelay = !!res.options?.forceRelay;
     
+    this._joined = true;
     // KẾT NỐI TỚI TẤT CẢ CÁC PEER ĐANG CÓ MẶT TRONG PHÒNG
     if (res.peers && res.peers.length > 0) {
         for (const peerId of res.peers) {
-            this._connectToPeer(peerId);
+            if (peerId !== this.socket.id) this._connectToPeer(peerId);
         }
     }
     
@@ -169,7 +175,10 @@ export class ReceiverLink extends Emitter {
   _bind() {
     const s = this.socket;
     s.on('signal', ({ from, data }) => this._onSignal(from, data));
-    
+
+    // Signaling tự nối lại (server coi như ta đã rời phòng) -> vào lại phòng, P2P đang sống thì giữ nguyên
+    s.on('connect', () => { if (this._joined && !this.stopped) this._scheduleRejoin('signaling-reconnect', 300); });
+
     // Khi có người mới vào phòng, chủ động kết nối tới họ
     s.on('peer:joined', ({ peerId }) => {
         this._connectToPeer(peerId);
@@ -208,8 +217,9 @@ export class ReceiverLink extends Emitter {
     this.connections.set(peerId, conn);
 
     pc.onicecandidate = e => e.candidate && this._signal(peerId, { cid, candidate: e.candidate.toJSON() });
-    channel.addEventListener('open', () => this.emit('open', conn));
-    channel.addEventListener('close', () => this._removeConnection(peerId));
+    channel.addEventListener('open', () => { this.attempt = 0; this.emit('open', conn); });
+    channel.addEventListener('close', () => this._onChannelClosed(peerId, conn));
+    this._watchPc(peerId, conn);
     
     // Báo cho tầng truyền file (transfer.js) biết có kênh mới
     this.emit('channel', channel, peerId);
@@ -225,16 +235,18 @@ export class ReceiverLink extends Emitter {
       if (data.offer) {
         // Nhận Offer -> Tạo Answer
         let conn = this.connections.get(from);
+        if (conn && conn.cid !== data.cid) { this._removeConnection(from); conn = null; } // đối phương dựng lại kết nối
         if (!conn) {
             const pc = new RTCPeerConnection(rtcConfig(this.ice, this.forceRelay));
             conn = { peerId: from, cid: data.cid, pc, channel: null, pending: [], remoteSet: false };
             this.connections.set(from, conn);
+            this._watchPc(from, conn);
             
             pc.onicecandidate = e => e.candidate && this._signal(from, { cid: data.cid, candidate: e.candidate.toJSON() });
             pc.ondatachannel = e => {
                 conn.channel = setupChannel(e.channel);
-                conn.channel.addEventListener('open', () => this.emit('open', conn));
-                conn.channel.addEventListener('close', () => this._removeConnection(from));
+                conn.channel.addEventListener('open', () => { this.attempt = 0; this.emit('open', conn); });
+                conn.channel.addEventListener('close', () => this._onChannelClosed(from, conn));
                 this.emit('channel', conn.channel, from);
             };
         }
@@ -272,14 +284,81 @@ export class ReceiverLink extends Emitter {
   _removeConnection(peerId) {
     const conn = this.connections.get(peerId);
     if (conn) {
+        conn.closing = true;
+        clearTimeout(conn.discTimer);
         try { conn.channel?.close(); } catch {}
         try { conn.pc.close(); } catch {}
         this.connections.delete(peerId);
     }
   }
 
+  // ---------------------------------------------------------------- Tự nối lại
+  _watchPc(peerId, conn) {
+    conn.pc.addEventListener('connectionstatechange', () => {
+      const st = conn.pc.connectionState;
+      clearTimeout(conn.discTimer);
+      if (st === 'failed') this._onChannelClosed(peerId, conn);
+      else if (st === 'disconnected') {
+        conn.discTimer = setTimeout(() => {
+          if (conn.pc.connectionState !== 'connected') this._onChannelClosed(peerId, conn);
+        }, 6000);
+      }
+    });
+  }
+
+  /** Kênh/PC chết ngoài ý muốn -> bỏ kết nối và vào lại phòng để dựng lại. */
+  _onChannelClosed(peerId, conn) {
+    if (this.connections.get(peerId) !== conn) return;   // đã bị thay thế hoặc xoá chủ động
+    const unexpected = !conn.closing;
+    this._removeConnection(peerId);
+    if (unexpected && !this.stopped) {
+      this.emit('lost', peerId);
+      this._scheduleRejoin('channel-closed');
+    }
+  }
+
+  _anyOpen() {
+    for (const c of this.connections.values()) if (c.channel?.readyState === 'open') return true;
+    return false;
+  }
+
+  /** Dùng cho nút "Giả lập đứt kết nối" và khi watchdog báo treo. */
+  simulateDrop() {
+    for (const peerId of [...this.connections.keys()]) this._removeConnection(peerId);
+    this.emit('lost', 'simulated');
+    this._scheduleRejoin('simulated', 300);
+  }
+  rejoin(reason = 'manual') { this._scheduleRejoin(reason, 0); }
+
+  _scheduleRejoin(reason, delay) {
+    if (this.stopped || this._rejoinTimer) return;
+    this.attempt++;
+    if (this.attempt > this.maxAttempts) { this.emit('failed', reason); return; }
+    const wait = delay ?? Math.min(500 * this.attempt, 5000);   // backoff 0.5 s -> tối đa 5 s
+    this.emit('reconnecting', { reason, attempt: this.attempt, wait });
+    this._rejoinTimer = setTimeout(async () => {
+      this._rejoinTimer = null;
+      if (this.stopped) return;
+      try {
+        if (!this.socket.connected) await new Promise(r => this.socket.once('connect', r));
+        const res = await emitAck(this.socket, 'session:join', { fileId: this.fileId, clientId: this.clientId });
+        if (!res.ok) throw new Error(res.error || 'join thất bại');
+        // Peer khác trong phòng: dựng lại những kết nối còn thiếu (kết nối đang sống được giữ nguyên).
+        // Người gửi gốc sẽ tự dựng lại vì server báo peer:joined cho họ.
+        for (const peerId of res.peers || []) if (peerId !== this.socket.id) this._connectToPeer(peerId);
+        this.emit('rejoined', res);
+      } catch (e) {
+        this._scheduleRejoin('join-failed');
+        return;
+      }
+      clearTimeout(this._verifyTimer);
+      this._verifyTimer = setTimeout(() => { if (!this.stopped && !this._anyOpen()) this._scheduleRejoin('no-channel'); }, 8000);
+    }, wait);
+  }
+
   close() {
     this.stopped = true;
+    clearTimeout(this._rejoinTimer); clearTimeout(this._verifyTimer);
     for (const peerId of this.connections.keys()) this._removeConnection(peerId);
   }
 }

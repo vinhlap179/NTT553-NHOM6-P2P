@@ -7,6 +7,25 @@ import { Sha256 } from './sha256.js';
 export const KB = 1024;
 export const DEFAULT_CHUNK_SIZE = 64 * KB;
 
+// Giới hạn gói tin của DataChannel (Chrome/Brave ~256 KB) -> info và bitfield phải gửi theo đợt nhỏ.
+const HASH_BATCH = 1500;    // 1500 hash * ~67 byte ~ 100 KB
+const BITFIELD_BATCH = 20000;
+
+export function sendInfo(channel, info) {
+  const { pieceHashes = [], ...meta } = info;
+  channel.send(JSON.stringify({ ...meta, hashesFollow: true }));
+  for (let i = 0; i < pieceHashes.length; i += HASH_BATCH) {
+    channel.send(JSON.stringify({ t: 'hashes', start: i, data: pieceHashes.slice(i, i + HASH_BATCH) }));
+  }
+}
+
+export function sendBitfield(channel, bits) {
+  if (bits.length === 0) return channel.send(JSON.stringify({ t: 'bitfield', start: 0, data: [] }));
+  for (let i = 0; i < bits.length; i += BITFIELD_BATCH) {
+    channel.send(JSON.stringify({ t: 'bitfield', start: i, data: bits.slice(i, i + BITFIELD_BATCH) }));
+  }
+}
+
 // ======================================================================= SEEDER (NGƯỜI CÓ FILE GỐC)
 export class FileSender extends Emitter {
   // (Giữ nguyên code FileSender cũ của bạn)
@@ -52,20 +71,21 @@ export class FileSender extends Emitter {
         if (this.ready) this._sendInfo(ctx);
     });
     channel.addEventListener('message', e => this._onMessage(ctx, e));
-    channel.addEventListener('close', () => this.ctxs.delete(clientId));
+    channel.addEventListener('close', () => { if (this.ctxs.get(clientId) === ctx) this.ctxs.delete(clientId); });
     
     if (channel.readyState === 'open' && this.ready) this._sendInfo(ctx);
   }
 
   _broadcastInfo() {
-    for (const c of this.ctxs.values()) this._sendInfo(c);
+    for (const c of this.ctxs.values()) {
+      try { this._sendInfo(c); } catch (e) { console.error('Gửi info lỗi:', e); }
+    }
   }
 
   _sendInfo(ctx) {
     if (ctx.channel.readyState === 'open') {
-        ctx.channel.send(JSON.stringify(this.info));
-        const fullBitfield = new Array(this.totalChunks).fill(1);
-        ctx.channel.send(JSON.stringify({ t: 'bitfield', data: fullBitfield }));
+        sendInfo(ctx.channel, this.info);
+        sendBitfield(ctx.channel, new Array(this.totalChunks).fill(1));
     }
   }
 
@@ -107,7 +127,10 @@ export class FileReceiver extends Emitter {
     
     this.myBitfield = [];
     this.peerBitfields = new Map();
-    this.activeRequests = new Set();
+    this.activeRequests = new Map(); // index mảnh -> peerId đang được hỏi
+    this.lastRx = 0;
+    this._lostAt = 0;
+    this.interruptions = [];
     
     this.receivedBytes = 0;
     this.started = false;
@@ -131,18 +154,30 @@ export class FileReceiver extends Emitter {
     channel.onmessage = e => this._onMessage(peerId, e);
     
     channel.addEventListener('close', () => {
+        // Kênh cũ đóng muộn sau khi đã có kênh mới cùng peerId -> bỏ qua, đừng xoá nhầm kênh mới
+        if (this.channels.get(peerId) !== channel) return;
         this.channels.delete(peerId);
         this.peerBitfields.delete(peerId);
+        this.pendingPieces.delete(peerId);
+        // Các yêu cầu đang bay tới peer này đã mất -> bỏ đánh dấu để xin lại (từ peer này khi nối lại, hoặc peer khác)
+        for (const [idx, p] of [...this.activeRequests]) if (p === peerId) this.activeRequests.delete(idx);
+        if (this.state === 'receiving') {
+            if (this.channels.size === 0 && !this._lostAt) {
+                this._lostAt = now();
+                this.emit('interrupted', { receivedBytes: this.receivedBytes, total: this.info.size });
+            }
+            this._requestMissingPieces();   // thử xin từ peer khác nếu còn
+        }
     });
 
     const onOpen = () => {
         // [NEW] Gửi info (chứa mã hash) cho peer mới để họ biết cách xác thực
         if (this.info) {
-            channel.send(JSON.stringify(this.info));
+            sendInfo(channel, this.info);
         }
         // [NEW] Gửi bitfield hiện tại (những mảnh mình ĐÃ CÓ) để peer khác biết đường xin
         if (this.myBitfield.length > 0) {
-            channel.send(JSON.stringify({ t: 'bitfield', data: this.myBitfield }));
+            sendBitfield(channel, this.myBitfield);
         }
     };
     if (channel.readyState === 'open') onOpen(); else channel.addEventListener('open', onOpen);
@@ -154,11 +189,22 @@ export class FileReceiver extends Emitter {
     this.started = true;
     this.startTime = now();
     this._setState('receiving');
+    this.lastRx = now();
+    clearInterval(this._wd);
+    this._wd = setInterval(() => {
+        // Mạng treo mà không có sự kiện đóng kênh: 12 s không nhận được byte nào dù đang có yêu cầu chờ
+        if (this.state === 'receiving' && this.activeRequests.size > 0 && now() - this.lastRx > 12000) {
+            this.lastRx = now();
+            this.activeRequests.clear();
+            this.emit('stalled');
+        }
+    }, 1000);
     this._requestMissingPieces();
   }
 
   async _onMessage(peerId, e) {
     if (e.data instanceof ArrayBuffer) {
+        this.lastRx = now();
         const index = this.pendingPieces.get(peerId);
         if (index === undefined) return;
         this.pendingPieces.delete(peerId);
@@ -177,13 +223,39 @@ export class FileReceiver extends Emitter {
 
     if (m.t === 'info') {
         if (this.started) return;
-        this.info = m;
-        this.myBitfield = new Array(m.totalChunks).fill(0);
-        this._setState('ready');
-        this.emit('info', m);
-    } 
+        if (m.hashesFollow) {
+            // chờ đủ các đợt 'hashes' rồi mới coi là nhận xong info
+            this._incoming = this._incoming || new Map();
+            this._incoming.set(peerId, { meta: m, hashes: new Array(m.totalChunks), got: 0 });
+            return;
+        }
+        this._acceptInfo(m);
+    }
+    else if (m.t === 'hashes') {
+        const inc = this._incoming?.get(peerId);
+        if (!inc || this.started) return;
+        m.data.forEach((h, i) => {
+            if (inc.hashes[m.start + i] === undefined) { inc.hashes[m.start + i] = h; inc.got++; }
+        });
+        if (inc.got >= inc.meta.totalChunks) {
+            this._incoming.delete(peerId);
+            const { hashesFollow, ...meta } = inc.meta;
+            this._acceptInfo({ ...meta, pieceHashes: inc.hashes });
+        }
+    }
     else if (m.t === 'bitfield') {
-        this.peerBitfields.set(peerId, m.data);
+        const start = m.start || 0;
+        let bf = this.peerBitfields.get(peerId);
+        if (!bf || start === 0) bf = [];
+        for (let i = 0; i < m.data.length; i++) bf[start + i] = m.data[i];
+        this.peerBitfields.set(peerId, bf);
+        if (this._lostAt && this.state === 'receiving') {
+            const outageMs = now() - this._lostAt;
+            this._lostAt = 0;
+            this.lastRx = now();
+            this.interruptions.push({ receivedBytes: this.receivedBytes, outageMs });
+            this.emit('resumed', { receivedBytes: this.receivedBytes, total: this.info.size, outageMs });
+        }
         if (this.state === 'receiving') this._requestMissingPieces();
     }
     else if (m.t === 'have') {
@@ -194,6 +266,13 @@ export class FileReceiver extends Emitter {
     else if (m.t === 'piece') {
         this.pendingPieces.set(peerId, m.index);
     }
+  }
+
+  _acceptInfo(m) {
+    this.info = m;
+    this.myBitfield = new Array(m.totalChunks).fill(0);
+    this._setState('ready');
+    this.emit('info', m);
   }
 
   // [NEW] Hàm phục vụ mảnh cho Peer khác (Đọc từ ổ cứng/RAM trả về)
@@ -263,7 +342,7 @@ export class FileReceiver extends Emitter {
                     const channel = this.channels.get(peerId);
                     if (channel.readyState === 'open') {
                         channel.send(JSON.stringify({ t: 'request', index: i }));
-                        this.activeRequests.add(i);
+                        this.activeRequests.set(i, peerId);
                         break; 
                     }
                 }
@@ -281,6 +360,7 @@ export class FileReceiver extends Emitter {
   }
 
   async _finish() {
+    clearInterval(this._wd);
     this._setState('verifying');
     try {
         const result = await this.sink.close();
@@ -301,6 +381,7 @@ export class FileReceiver extends Emitter {
   _fail(err) {
     if (this.failed) return;
     this.failed = true;
+    clearInterval(this._wd);
     this._setState('error', { error: err });
     this.emit('error', err);
   }
