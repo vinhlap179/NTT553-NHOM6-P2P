@@ -197,6 +197,7 @@ export class FileReceiver extends Emitter {
             this.lastRx = now();
             this.activeRequests.clear();
             this.emit('stalled');
+            this._requestMissingPieces();
         }
     }, 1000);
     this._requestMissingPieces();
@@ -306,9 +307,14 @@ export class FileReceiver extends Emitter {
     const hash = h.hex();
     
     if (hash !== this.info.pieceHashes[index]) {
-        console.warn(`Mảnh ${index} từ ${peerId} bị lỗi hash! Hủy và xin lại.`);
+        console.warn(`Mảnh ${index} từ ${peerId} bị lỗi hash! Hủy và xin lại từ nguồn khác.`);
+        // Ghi nhớ peer đã gửi mảnh sai để không xin lại từ chính nó
+        if (!this.badSources) this.badSources = new Map();
+        const bad = this.badSources.get(index) || new Set();
+        bad.add(peerId);
+        this.badSources.set(index, bad);
         this.activeRequests.delete(index);
-        this._requestMissingPieces(); 
+        this._requestMissingPieces();
         return;
     }
 
@@ -335,20 +341,27 @@ export class FileReceiver extends Emitter {
     const MAX_CONCURRENT = 20;
     if (this.activeRequests.size >= MAX_CONCURRENT) return;
 
+    // Đếm số yêu cầu đang bay tới từng peer để chia đều tải giữa các nguồn
+    const load = new Map();
+    for (const p of this.activeRequests.values()) load.set(p, (load.get(p) || 0) + 1);
+
     for (let i = 0; i < this.info.totalChunks; i++) {
-        if (this.myBitfield[i] === 0 && !this.activeRequests.has(i)) {
-            for (const [peerId, bf] of this.peerBitfields.entries()) {
-                if (bf[i] === 1 && this.channels.has(peerId)) {
-                    const channel = this.channels.get(peerId);
-                    if (channel.readyState === 'open') {
-                        channel.send(JSON.stringify({ t: 'request', index: i }));
-                        this.activeRequests.set(i, peerId);
-                        break; 
-                    }
-                }
-            }
-            if (this.activeRequests.size >= MAX_CONCURRENT) break;
+        if (this.myBitfield[i] !== 0 || this.activeRequests.has(i)) continue;
+
+        let best = null;
+        for (const [peerId, bf] of this.peerBitfields.entries()) {
+            if (bf[i] !== 1) continue;
+            const ch = this.channels.get(peerId);
+            if (!ch || ch.readyState !== 'open') continue;
+            if (this.badSources?.get(i)?.has(peerId)) continue;   // peer này từng gửi mảnh sai
+            if (best === null || (load.get(peerId) || 0) < (load.get(best) || 0)) best = peerId;
         }
+        if (best === null) continue;
+
+        this.channels.get(best).send(JSON.stringify({ t: 'request', index: i }));
+        this.activeRequests.set(i, best);
+        load.set(best, (load.get(best) || 0) + 1);
+        if (this.activeRequests.size >= MAX_CONCURRENT) break;
     }
   }
 

@@ -313,9 +313,16 @@ function initReceiver(fileId) {
     banner(`Đã nối lại thành công – tiếp tục từ ${formatBytes(receivedBytes)} ✔ (gián đoạn ${formatDuration(outageMs)})`, 'ok');
     setStatus('Đang tải song song (Swarm)...');
   });
-  receiver.on('stalled', () => {
-    banner('Không nhận được dữ liệu trong 12 giây – đang dựng lại kết nối…', 'bad');
-    link.simulateDrop();
+  receiver.on('stalled', ({ count }) => {
+    // Lần đầu chỉ xin lại; từ lần thứ hai mới dựng lại kết nối
+    if (count >= 2) {
+      banner('Không nhận được dữ liệu trong 12 giây – đang dựng lại kết nối…', 'bad');
+      link.simulateDrop();
+    }
+  });
+  receiver.on('starved', () => {
+    banner('Chưa có peer nào đang giữ phần dữ liệu còn thiếu (người gửi gốc đã rời đi và các peer khác chưa tải xong). Hãy chờ người gửi quay lại hoặc có Seeder.', 'bad');
+    setStatus('Chờ nguồn dữ liệu…');
   });
   link.on('reconnecting', ({ attempt }) => {
     if (receiver.state === 'receiving') note(`Đang nối lại (lần ${attempt})…`);

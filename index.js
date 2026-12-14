@@ -185,6 +185,23 @@ io.on('connection', (socket) => {
     target.emit('signal', { from: socket.id, data });
   });
 
+  // ---- Benchmark: máy gửi bấm "Chạy" -> báo cho máy nhận bắt đầu; máy nhận gửi kết quả về máy gửi
+  socket.on('bench:go', () => {
+    const s = sessions.get(socket.data.sessionId);
+    console.log('[bench] go từ', socket.id, s ? `(sender=${s.senderId})` : '(không có phiên)');
+    if (!s || s.senderId !== socket.id) return;
+    socket.to(`s:${s.fileId}`).emit('bench:go');
+  });
+
+  socket.on('bench:result', (r) => {
+    const s = sessions.get(socket.data.sessionId);
+    if (!s || !s.senderId) return;
+    const avgBps = Number(r && r.avgBps), durationMs = Number(r && r.durationMs);
+    if (!Number.isFinite(avgBps) || !Number.isFinite(durationMs)) return;
+    console.log('[bench] kết quả', Math.round(avgBps / 1048576 * 100) / 100, 'MB/s,', Math.round(durationMs), 'ms');
+    io.to(s.senderId).emit('bench:result', { avgBps, durationMs });
+  });
+
   socket.on('session:close', () => {
     const s = sessions.get(socket.data.sessionId);
     if (s && s.senderId === socket.id) {

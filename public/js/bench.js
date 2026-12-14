@@ -44,14 +44,22 @@ function initGuest(fileId) {
     setStatus('Đã kết nối P2P – đang chờ máy gửi...');
   });
 
-  // Tự động bắt đầu tải khi nhận được thông tin file (info)
-  receiver.on('info', (info) => {
+  // Chỉ bắt đầu tải khi đã có info VÀ máy gửi đã bấm "Chạy" (bench:go),
+  // để thời gian đo của hai bên khớp nhau.
+  let infoReady = false, goReceived = false;
+  const tryStart = () => {
+    if (!infoReady || !goReceived || receiver.state !== 'ready') return;
     ban('Bắt đầu nhận dữ liệu...', 'ok');
     setStatus('Đang nhận...');
     startTime = performance.now();
-    // Máy nhận benchmark tự động dùng DiscardSink để không tốn RAM/Ổ cứng
-    receiver.start(new DiscardSink());
+    receiver.start(new DiscardSink());   // bỏ dữ liệu ngay sau khi đếm, không tốn RAM/đĩa
+  };
+  receiver.on('info', () => {
+    infoReady = true;
+    if (!goReceived) { ban('Đã nhận thông tin file. Chờ máy gửi bấm "Chạy bài đo"…', 'ok'); setStatus('Sẵn sàng - chờ máy gửi'); }
+    tryStart();
   });
+  socket.on('bench:go', () => { goReceived = true; tryStart(); });
 
   const show = raf((done, total) => {
     $('gProgress').value = total ? Math.floor(done * 100 / total) : 100;
@@ -82,7 +90,7 @@ function initGuest(fileId) {
 const COLS = [
   ['ts', 'Thời gian'], ['scenario', 'Kịch bản'], ['sizeMB', 'MB'], ['chunkKB', 'Chunk'],
   ['avgMBps', 'Tốc độ TB (MB/s)'], ['durationS', 'Thời gian (s)'],
-  ['path', 'Đường truyền'], ['cand', 'Candidate'], ['proto', 'Giao thức'], ['ok', 'Kết quả'],
+  ['path', 'Đường truyền'], ['cand', 'Candidate'], ['rtt', 'RTT TB (ms)'], ['proto', 'Giao thức'], ['ok', 'Kết quả'],
 ];
 const STORE = 'p2pshare-bench-v1';
 const loadRows = () => { try { return JSON.parse(localStorage.getItem(STORE) || '[]'); } catch { return []; } };
@@ -128,6 +136,7 @@ function initHost() {
       durationS: durationMs / 1000,
       path: sum.pathLabel || '—', 
       cand: `${sum.localType || '?'}→${sum.remoteType || '?'}`,
+      rtt: sum.rttAvgMs,
       proto: (sum.protocol || '?').toUpperCase(),
       ok: 'Đạt',
     };
@@ -210,6 +219,7 @@ function initHost() {
     $('runProgress').value = 0;
     startTime = performance.now();
     setStatus('Đang đo…');
+    socket.emit('bench:go');   // báo máy nhận bắt đầu tải
     
     // Kích hoạt chế độ đo ở máy Guest (gửi một sự kiện qua DataChannel hoặc chỉ cần thả cho nó tự chạy)
     // Vì FileReceiver tự nhận 'info' và start, ta không cần làm gì cả.
@@ -222,6 +232,7 @@ function initHost() {
     $('runProgress').value = 0;
     startTime = performance.now();
     setStatus('Đang đo kịch bản đứt kết nối…');
+    socket.emit('bench:go');
   };
   
   $('btnStop').onclick = () => { 

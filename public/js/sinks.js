@@ -5,24 +5,29 @@
 
 export class MemorySink {
   kind = 'memory';
-  constructor(mime) { 
-    this.mime = mime; 
-    this.chunks = []; 
-    this.blob = null; 
+  constructor(mime) {
+    this.mime = mime;
+    this.parts = new Map(); // position -> Uint8Array (mảnh về không theo thứ tự)
+    this.blob = null;
   }
-  async write(u8) { this.chunks.push(u8); }
-  
-  async close() { 
-    this.blob = new Blob(this.chunks, { type: this.mime }); 
-    return { blob: this.blob }; 
-  }
-  
-  async abort() { 
-    this.chunks = []; 
-    this.blob = null; 
+  async write(u8, position) { this.parts.set(position, u8); }
+
+  async close() {
+    // Ghép lại đúng thứ tự vị trí trong file, không theo thứ tự mảnh đến
+    const ordered = [...this.parts.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([, u8]) => u8);
+    this.blob = new Blob(ordered, { type: this.mime });
+    this.parts.clear();
+    return { blob: this.blob };
   }
 
-  /** [NEW] Đọc lại mảnh từ RAM để gửi cho peer khác */
+  async abort() {
+    this.parts.clear();
+    this.blob = null;
+  }
+
+  /** Đọc lại mảnh từ RAM để gửi cho peer khác */
   async read(position, length) {
     if (!this.blob) throw new Error('Chưa close() - không thể đọc');
     return await this.blob.slice(position, position + length).arrayBuffer();
@@ -52,6 +57,8 @@ export class FileSystemSink {
   }
 
   async write(u8, position) {
+    // Chỉ gộp các mảnh liền kề; mảnh lệch vị trí thì ghi phần đang gộp xuống trước
+    if (this.parts.length && position !== this.partsPos + this.partsSize) await this._flush();
     if (!this.parts.length) this.partsPos = position;
     this.parts.push(u8); this.partsSize += u8.byteLength;
     if (this.partsSize >= 1024 * 1024) await this._flush();
